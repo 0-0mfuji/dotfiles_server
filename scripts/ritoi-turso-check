@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Run ritoi's Hono readiness check against a disposable libSQL HTTP server.
+set -euo pipefail
+
+case "${1:-}" in
+  '')
+    exec ssh -T -o BatchMode=yes web-dev 'bash -s -- --local' < "${BASH_SOURCE[0]}"
+    ;;
+  --local) ;;
+  *) echo "Usage: ritoi-turso-check [--local]" >&2; exit 2 ;;
+esac
+
+export PATH="$HOME/.local/bin:$PATH"
+cd "${RITOI_CHECK_ROOT:-$HOME/src/ritoi}/apps/api"
+
+for tool in turso sqld curl node setsid ss; do
+  command -v "$tool" >/dev/null || { echo "web-dev: $tool が見つかりません (docs/web.md を参照)" >&2; exit 1; }
+done
+
+port=18080
+url="http://127.0.0.1:$port"
+if [ -n "$(ss -H -ltn "sport = :$port")" ]; then
+  echo "web-dev: ポート $port は使用中です" >&2
+  exit 1
+fi
+
+work_dir=$(mktemp -d)
+server_pid=
+cleanup() {
+  if [ -n "$server_pid" ]; then
+    kill -TERM -- "-$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
+  fi
+  rm -rf -- "$work_dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Turso CLI v1.0.34 passes a wildcard bind address to sqld.
+export RITOI_SQLD_BIN="$(command -v sqld)" RITOI_SQLD_PORT="$port"
+cat >"$work_dir/sqld" <<'SQLD'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+  exec "$RITOI_SQLD_BIN" "$1"
+fi
+args=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --http-listen-addr)
+      shift
+      [ "${1:-}" = "0.0.0.0:$RITOI_SQLD_PORT" ] || exit 1
+      args+=(--http-listen-addr "127.0.0.1:$RITOI_SQLD_PORT")
+      bound=1
+      ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+[ "${bound:-0}" -eq 1 ] || exit 1
+exec "$RITOI_SQLD_BIN" "${args[@]}"
+SQLD
+chmod +x "$work_dir/sqld"
+
+PATH="$work_dir:$PATH" TMPDIR="$work_dir" setsid turso dev --port "$port" --db-file "$work_dir/ritoi.db" >"$work_dir/turso.log" 2>&1 &
+server_pid=$!
+ready=0
+for ((attempt=0; attempt<30; attempt++)); do
+  kill -0 "$server_pid" 2>/dev/null || break
+  if curl -fsS --max-time 1 -H "Content-Type: application/json" \
+    -d '{"requests":[{"type":"execute","stmt":{"sql":"SELECT 1"}},{"type":"close"}]}' "$url/v2/pipeline" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+if [ "$ready" -ne 1 ]; then
+  cat "$work_dir/turso.log" >&2
+  exit 1
+fi
+
+TURSO_CHECK_URL="$url" node --import tsx --input-type=module <<'NODE'
+import assert from "node:assert/strict"
+import { randomBytes } from "node:crypto"
+import app from "./src/app.ts"
+
+const token = randomBytes(24).toString("hex")
+const response = await app.request(
+  "/api/health/ready",
+  { headers: { Authorization: `Bearer ${token}` } },
+  { RITOI_ENV: "test", HEALTH_TOKEN: token, TURSO_DATABASE_URL: process.env.TURSO_CHECK_URL },
+)
+assert.equal(response.status, 200, await response.text())
+console.log(`Hono /api/health/ready → ${process.env.TURSO_CHECK_URL}: 200 OK`)
+NODE

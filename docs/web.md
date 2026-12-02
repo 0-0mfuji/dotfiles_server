@@ -10,6 +10,51 @@ Drizzle + Turso / Pythonのデータパイプライン)。**サーバーを作�
 > 名前の `web` は、用途 (Webアプリ開発) の意味。`dev --web` (DeepSeek HarnessのWeb UI) とは別物。
 > プロジェクトは `dev web igakutteru` のように、`グループ/プロジェクト` で開く ([usage.md](usage.md#1つのコンテナに複数のリポジトリを置く))。
 
+## ritoi
+
+### Hono からローカル Turso への HTTP 接続を確認する
+
+Mac のこのリポジトリから実行する。開発サーバーが停止中でも実行できる。
+
+```sh
+./scripts/ritoi-turso-check
+```
+
+ritoi を開いている DSH や Codex からは、`web-dev` 内の同じ確認コマンドを
+直接実行する。SSH は不要。
+
+```sh
+~/.local/bin/ritoi-turso-check --local
+```
+
+`web-dev` 上で `turso dev` を起動し、ritoi の Hono に
+`/api/health/ready` をリクエストする。Hono は
+`http://127.0.0.1:18080` の libSQL に接続し、成功するとコマンドに
+`200 OK` が表示される。テスト用 DB とサーバーは終了時に片付ける。
+`dev web ritoi` で使う開発 DB とポートはそのまま使える。
+
+`web-dev` には ritoi の pnpm 依存関係、Turso CLI、`sqld` が必要。
+コンテナを作り直して `sqld` が見つからない場合は、`web-dev`
+（x86_64 Linux）で以下を一度実行する。
+
+```sh
+(
+  set -eu
+  version=0.24.32
+  archive=libsql-server-x86_64-unknown-linux-gnu.tar.xz
+  url="https://github.com/tursodatabase/libsql/releases/download/libsql-server-v$version/$archive"
+  work_dir=$(mktemp -d)
+  trap 'rm -rf -- "$work_dir"' EXIT
+  cd "$work_dir"
+  curl -fsSLO "$url"
+  curl -fsSLO "$url.sha256"
+  sha256sum -c "$archive.sha256"
+  tar -xf "$archive"
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 "$(find . -type f -name sqld -print -quit)" "$HOME/.local/bin/sqld"
+)
+```
+
 ## 目次
 
 - [構成と、入れるもの](#構成と入れるもの)
