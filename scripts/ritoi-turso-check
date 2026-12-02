@@ -24,7 +24,13 @@ if [ -n "$(ss -H -ltn "sport = :$port")" ]; then
   exit 1
 fi
 
-work_dir=$(mktemp -d)
+# DSH can mount /tmp read-only while leaving /dev/shm writable.
+if ! work_dir=$(mktemp -d 2>/dev/null); then
+  work_dir=$(mktemp -d /dev/shm/ritoi-turso-check.XXXXXXXXXX) || {
+    echo "web-dev: Turso テスト用の一時ディレクトリを作成できません" >&2
+    exit 1
+  }
+fi
 server_pid=
 cleanup() {
   if [ -n "$server_pid" ]; then
